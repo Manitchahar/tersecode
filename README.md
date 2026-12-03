@@ -1,26 +1,28 @@
 # tersecode
 
-A minimal coding agent for the terminal. About 530 lines of Python in four files, two
-dependencies (`prompt-toolkit` and `rich`), and it works with any OpenAI-compatible API.
+A minimal, fast, zero-dependency coding agent for the terminal. About 275 lines of
+Python in one file (`tersecode/run.py`), zero external dependencies, and works with any
+OpenAI-compatible API.
 
 It runs in yolo mode: no permission prompts and no sandbox. The model can run any
 command and edit any file you can, so use it in a folder you trust.
 
 ## Install
 
-Needs Python 3.10+ and [uv](https://docs.astral.sh/uv/).
+Needs Python 3.10+ and [uv](https://docs.astral.sh/uv/) (or plain Python).
 
 ```
 uv tool install git+https://github.com/Manitchahar/tersecode
 ```
 
 This puts a `terse` command on your PATH. To run it from a clone without installing,
-use `uv run terse` inside the repo.
+use `uv run terse` (or `python -m tersecode.run`) inside the repo.
 
 ## Configure
 
-Put your endpoint, key and model in `~/.terse/config`. Real environment variables
-take priority over this file. Set `TERSE_HOME` to keep everything somewhere else.
+Put your endpoint, key and model in `~/.terse/config` (kept out of child shell
+environments so `bash` never sees `API_KEY`). Real environment variables take priority.
+Set `TERSE_HOME` to keep everything somewhere else.
 
 ```
 BASE_URL=https://api.sarvam.ai/v1
@@ -28,16 +30,12 @@ API_KEY=your-key
 MODEL=sarvam-105b
 ```
 
-Optional settings:
-
 | Variable | Default | What it does |
 |---|---|---|
-| `CONTEXT_WINDOW` | `128000` | The model's context size in tokens. Compaction runs before any request that would leave less than `MAX_TOKENS` (at most a quarter of the window) free. |
-| `MAX_TOKENS` | `32000` | Longest reply the model may write. Some APIs cut replies short without it. |
+| `CONTEXT_WINDOW` | `128000` | Model context size in tokens. Auto-compaction runs before overflow (and reactively on HTTP 400/413 overflow). |
+| `MAX_TOKENS` | `32000` | Longest reply the model may write. |
 
 ## Use
-
-Run `terse` in the folder you want to work in, then type what you want done.
 
 ```
 terse            # start a new chat
@@ -46,47 +44,20 @@ terse --resume   # continue the last chat in this folder
 
 | Key or command | What it does |
 |---|---|
-| Enter | Send |
-| Alt-Enter | New line |
+| Enter | Send (end a line with `\` for multiline) |
 | Ctrl-C | Stop the current turn (the chat stays usable); at an empty prompt, quit |
 | Ctrl-D | Quit and show token totals |
-| `/rewind` | Go back to before an earlier prompt |
-| `/sessions` | Open a past chat from this folder |
 | `/compact` | Fold old history into a summary to free up the context window |
 
-Tab completes slash commands.
+## Tools & Architecture
 
-## Tools
+Everything lives in `tersecode/run.py` (~275 lines, stdlib only):
 
-The model has four tools:
-
-- `bash`: runs a command and returns its output and exit code (60 s timeout). On
-  Windows it uses the Git Bash that ships with Git.
-- `read_file`: reads a file.
-- `write_file`: creates or overwrites a file, making any missing folders.
-- `str_replace`: replaces exact text in a file. Each match keeps its own line endings,
-  so CRLF files stay CRLF.
-
-Long output is cut from the middle, keeping the head and the tail.
-
-## How it works
-
-```
-tersecode/
-  run.py    the turn loop, compaction, /rewind /sessions /compact, --resume
-  wire.py   settings, the HTTP call to /chat/completions with retries, the four tools
-  log.py    the chat file on disk
-  term.py   what you see and type
-  prompts/  system.md, compact.md, handoff.md
-```
-
-- **Turns**: the chat goes to the model, tool calls run, their results go back,
-  and this repeats until the model answers without tools. Each prompt carries the
-  time and git branch in front, never rewritten, so the provider's prompt cache stays warm.
-- **Compaction**: before any request that would not fit, older history is folded into
-  a summary by the model. It never splits a tool call from its results, and the task
-  you gave is carried over word for word.
-- **Chats**: each chat is an append-only `.tlog` file in
-  `~/.terse/chats/<folder>/`, one JSON record per line: `m` new messages,
-  `r` rewind, `c` the chat after compaction. A tool round is written only once all its
-  results are in, so a crash or Ctrl-C never leaves half a round behind.
+- **Three tools:** `bash` (persistent shell for sub-millisecond commands, model-chosen
+  `timeout_s` 1–600s, Windows Job Objects / POSIX process-group cleanup, clipped outputs
+  spilled to `~/.terse/out/`), `write_file`, and CRLF-preserving `str_replace`.
+- **Fast local path:** zero external imports, persistent HTTP/1.1 keep-alive connections
+  with retries (`Retry-After` cap + HTTP 200 error & empty-reply retry), direct
+  `.git/HEAD` reading without spawning `git`, and prompt-cache-friendly `<env>` headers.
+- **Crash-safe chats:** append-only `.tlog` files in `~/.terse/chats/<folder>/` (`m`
+  tool rounds saved only when complete, `c` compaction snapshots, legacy `r` rewinds).
